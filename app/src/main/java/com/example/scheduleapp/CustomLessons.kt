@@ -139,8 +139,9 @@ object CustomLessons {
     }
 
     private fun toLesson(d: ScheduleData, c: CustomLesson): Lesson {
+        // sectionTimes 是 0 基下标，第 n 节在下标 n-1；末节 = begin+length-1，对应下标 begin+length-2
         val start = d.sectionTimes.getOrNull(c.begin - 1)?.second?.substringBefore("-") ?: ""
-        val end = d.sectionTimes.getOrNull(c.begin + c.length - 1)?.second?.substringAfter("-") ?: ""
+        val end = d.sectionTimes.getOrNull(c.begin + c.length - 2)?.second?.substringAfter("-") ?: ""
         val time = if (start.isNotBlank() && end.isNotBlank()) "$start-$end" else ""
         val secText = if (c.length == 1) "第${c.begin}节" else "${c.begin}-${c.begin + c.length - 1}节"
         return Lesson(

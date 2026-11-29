@@ -11,8 +11,8 @@ android {
         applicationId "com.example.scheduleapp"
         minSdk 24
         targetSdk 35
-        versionCode 19
-        versionName "3.11"
+        versionCode 20
+        versionName "3.12"
     }
 
     buildTypes {
@@ -33,3 +33,4 @@ android {
 // 零第三方运行时依赖：只用 Android 框架 API
 dependencies {
 }
+
