@@ -162,10 +162,14 @@ class ScheduleView @JvmOverloads constructor(
     /** "仅这一节"的颜色覆盖回调：输入 星期|节次|课程，返回该节颜色或 0（无覆盖）。 */
     var oneColor: ((String) -> Int)? = null
 
+    /** 默认课程色解析回调：由外部按课程名查/分配持久化颜色，保证跨周、冷启动、小组件颜色一致。 */
+    var defaultColorResolver: ((String) -> Int)? = null
+
     private fun courseColor(lesson: Lesson): Int {
         val key = "${lesson.dayOfWeek}|${lesson.beginSection}|${lesson.course}"
         oneColor?.invoke(key)?.let { if (it != 0) return it }
         customColor?.invoke(lesson.course)?.let { if (it != 0) return it }
+        defaultColorResolver?.invoke(lesson.course)?.let { if (it != 0) return it }
         assignedColors[lesson.course]?.let { return it }
         val color = if (poolCursor < defaultPalette.size) defaultPalette[poolCursor++]
                     else randomDistinctColor()
@@ -298,7 +302,7 @@ class ScheduleView @JvmOverloads constructor(
         }
         if (ok) {
             for (i in 1..7) {
-                arr[i] = String.format("%02d.%02d",
+                arr[i] = String.format(java.util.Locale.ROOT, "%02d.%02d",
                     cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
                 cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
             }
@@ -425,6 +429,7 @@ class ScheduleView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                performClick()
                 if (isDragging) {
                     val dx = event.x - downX
                     velocityTracker?.apply {

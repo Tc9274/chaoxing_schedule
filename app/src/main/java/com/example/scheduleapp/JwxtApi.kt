@@ -13,10 +13,7 @@ import java.net.CookiePolicy
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.KeyFactory
-import java.security.spec.RSAPublicKeySpec
 import java.util.Calendar
-import javax.crypto.Cipher
 
 /**
  * 温州理工学院正方教务系统（jwglxt）课表抓取。
@@ -33,7 +30,6 @@ object JwxtApi {
     /** 周次清单接口（N2154 “按周查询”）：返回每周 zs + 起止日期 rq，用于确定真实周次。 */
     private const val ZC_URL = "$BASE/jwglxt/kbcx/xskbcxZccx_cxZcByXnxq.html"
     private const val ZC_PAGE = "$BASE/jwglxt/kbcx/xskbcxZccx_cxXskbcxIndex.html?gnmkdm=N2154&layout=default"
-    private const val LOGIN_PAGE = "$BASE/jwglxt/xtgl/login_slogin.html"
     private const val INDEX_URL = "$BASE/jwglxt/xtgl/index_initMenu.html"
     private const val UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
@@ -241,134 +237,6 @@ object JwxtApi {
         return fresh
     }
 
-    /** 最近一次登录失败的具体原因，供界面提示。 */
-    @Volatile var lastError: String = ""
-
-    /** 学号密码登录，成功返回 true。 */
-    fun login(user: String, pass: String): Boolean {
-        lastError = ""
-        val keyJson = try { httpGet("$BASE/jwglxt/xtgl/login_getPublicKey.html") } catch (e: Exception) { "" }
-        if (keyJson.isEmpty()) throw IOException("无法连接教务系统")
-        val jo = JSONObject(keyJson)
-        val modulus = jo.optString("modulus")
-        val exponent = jo.optString("exponent", "AQAB")
-        if (modulus.isEmpty()) throw IOException("获取登录公钥失败")
-        Log.d(TAG, "publicKey modulus.len=${modulus.length} exponent=$exponent")
-
-        // 登录页里的 csrftoken（部分版本需要）
-        val page = try { httpGet(LOGIN_PAGE) } catch (e: Exception) { "" }
-        val csrf0 = extractCsrf(page)
-        Log.d(TAG, "login page len=${page.length} csrf=${if (csrf0.isEmpty()) "none" else csrf0.take(12) + "…"}")
-
-        var ok = false
-        var lastResp = ""
-        // 正方不同部署的密文格式不同：Base64 或十六进制，依次尝试
-        for ((label, hexMode) in listOf("b64" to false, "hex" to true)) {
-            val encPass = rsaEncrypt(pass, modulus, exponent, hexMode)
-            val pageNow = if (label == "b64") page
-                else try { httpGet(LOGIN_PAGE) } catch (e: Exception) { page }
-            val csrf = extractCsrf(pageNow).ifEmpty { csrf0 }
-
-            // 登录页所有 hidden 字段原样带上（mmsfjm=1 表示密码已加密、xxdm 学校代码等）
-            val fields = parseHiddenFields(pageNow)
-            fields["yhm"] = user
-            fields["mm"] = encPass
-            if (csrf.isNotEmpty()) fields["csrftoken"] = csrf
-            val form = fields.entries.joinToString("&") { "${urlEnc(it.key)}=${urlEnc(it.value)}" }
-
-            lastResp = httpPost(LOGIN_PAGE, form, LOGIN_PAGE, ajax = false)
-            ok = loggedIn()
-            Log.d(TAG, "login[$label] fields=${fields.keys.joinToString(",")} enc.len=${encPass.length} " +
-                    "resp.len=${lastResp.length} ok=$ok hint=${errorHint(lastResp)}")
-            if (ok) break
-        }
-        if (!ok) {
-            lastError = when {
-                lastResp.contains("验证码") -> "登录需要验证码，当前版本暂不支持"
-                lastResp.contains("csrf", true) || lastResp.contains("CSRF") -> "登录校验失败（csrf token）"
-                lastResp.contains("锁定") || lastResp.contains("冻结") -> "账号被锁定或冻结"
-                lastResp.contains("密码") || lastResp.contains("用户名") -> "学号或密码不正确"
-                else -> "登录被拒绝"
-            }
-            Log.d(TAG, "login failed: $lastError")
-        } else {
-            Log.d(TAG, "login success, cookies=${cookieNames()}")
-        }
-        return ok
-    }
-
-    /** 从登录页正文里提取可能的报错文字，便于排查。 */
-    private fun errorHint(body: String): String {
-        val keys = listOf("用户名", "密码", "验证码", "错误", "锁定", "冻结", "csrf", "CSRF", "失败")
-        val parts = mutableListOf<String>()
-        for (k in keys) {
-            var i = body.indexOf(k)
-            while (i >= 0 && parts.size < 8) {
-                val s = body.substring(maxOf(0, i - 25), minOf(body.length, i + 35))
-                    .replace(Regex("\\s+"), " ")
-                if (!parts.contains(s)) parts.add(s)
-                i = body.indexOf(k, i + 1)
-            }
-        }
-        return parts.joinToString(" || ")
-    }
-
-    /** 登录页 csrftoken：兼容属性顺序不同的写法。 */
-    private fun extractCsrf(page: String): String {
-        val tag = Regex("<input[^>]*id=\"csrftoken\"[^>]*>", RegexOption.IGNORE_CASE).find(page)?.value
-            ?: Regex("<input[^>]*name=\"csrftoken\"[^>]*>", RegexOption.IGNORE_CASE).find(page)?.value
-            ?: return ""
-        return Regex("value=\"([^\"]*)\"").find(tag)?.groupValues?.get(1) ?: ""
-    }
-
-    /** 解析登录页所有 type=hidden 的字段（值可能带引号或不带）。 */
-    private fun parseHiddenFields(page: String): LinkedHashMap<String, String> {
-        val map = LinkedHashMap<String, String>()
-        for (m in Regex("<input[^>]*type=\"hidden\"[^>]*>", RegexOption.IGNORE_CASE).findAll(page)) {
-            val tag = m.value
-            val name = Regex("name\\s*=\\s*\"([^\"]*)\"").find(tag)?.groupValues?.get(1)
-                ?: Regex("name\\s*=\\s*([^ >]+)").find(tag)?.groupValues?.get(1)?.trim('"', '\'')
-                ?: continue
-            val value = Regex("value\\s*=\\s*\"([^\"]*)\"").find(tag)?.groupValues?.get(1)
-                ?: Regex("value\\s*=\\s*([^ >\\r\\n]*)").find(tag)?.groupValues?.get(1)?.trim('"', '\'')
-                ?: ""
-            if (name.isNotEmpty()) map[name] = value
-        }
-        return map
-    }
-
-    private fun cookieNames(): String {
-        return try {
-            val cm = CookieHandler.getDefault() as? CookieManager
-            cm?.cookieStore?.cookies?.joinToString(",") { it.name } ?: "none"
-        } catch (e: Exception) { "err" }
-    }
-
-    /** 当前会话是否已登录。 */
-    fun loggedIn(): Boolean {
-        return try {
-            val body = httpGet(INDEX_URL)
-            val ok = body.isNotBlank() && !body.contains("login_slogin") && !body.contains("用户登录")
-            Log.d(TAG, "index len=${body.length} ok=$ok head=${body.take(100).replace("\n", " ")}")
-            ok
-        } catch (e: Exception) {
-            Log.d(TAG, "index err ${e.message}")
-            false
-        }
-    }
-
-    private fun rsaEncrypt(text: String, modulusB64: String, expB64: String, hex: Boolean = false): String {
-        val modBytes = Base64.decode(modulusB64, Base64.NO_WRAP)
-        val expBytes = Base64.decode(expB64, Base64.NO_WRAP)
-        val spec = RSAPublicKeySpec(BigInteger(1, modBytes), BigInteger(1, expBytes))
-        val pub = KeyFactory.getInstance("RSA").generatePublic(spec)
-        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, pub)
-        val out = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
-        return if (hex) out.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
-        else Base64.encodeToString(out, Base64.NO_WRAP)
-    }
-
     // ---------- 学期 / 课表 ----------
 
     /** 按当前日期推学年与学期（正方：xnm=起始年，xqm 1/2/3）。 */
@@ -377,9 +245,11 @@ object JwxtApi {
         val y = c.get(Calendar.YEAR)
         val m = c.get(Calendar.MONTH) + 1
         return when {
-            m >= 9 -> y.toString() to "1"
+            // 8 月起视为新学年秋季：开学前刷新也能拉到新学期课表
+            m >= 8 -> y.toString() to "1"
             m == 1 -> (y - 1).toString() to "1"
             m in 2..6 -> (y - 1).toString() to "2"
+            // 7 月仍按上一学年短学期处理
             else -> (y - 1).toString() to "3"
         }
     }
@@ -394,6 +264,12 @@ object JwxtApi {
         val jo = try { JSONObject(raw) } catch (e: Exception) { throw IOException("课表返回格式异常") }
         if (jo.optJSONArray("kbList") == null) throw IOException("未获取到课表（可能登录状态失效）")
 
+        // 学年/学期参数变了：丢掉旧周次表，避免新学期沿用旧周次把"本周"算错
+        val oldXnm = prefs.getString("jwxt_xnm", "") ?: ""
+        val oldXqm = prefs.getString("jwxt_xqm", "") ?: ""
+        if (oldXnm.isNotEmpty() && (oldXnm != xnm || oldXqm != xqm)) {
+            prefs.edit().remove("week_index_json").remove("semester_sig").apply()
+        }
         prefs.edit()
             .putString("jwxt_semester_json", raw)
             .putString("jwxt_xnm", xnm)
@@ -493,7 +369,10 @@ object JwxtApi {
             raw = fetchSemester(prefs).toString()
         }
         val kb = JSONObject(raw!!)
-        return buildWeekJson(kb, week, prefs)
+        val kbList = kb.optJSONArray("kbList") ?: JSONArray()
+        val maxWeek = maxOf(maxWeekOf(kbList),
+            maxZcOf(indexArray(prefs.getString("week_index_json", null)))).coerceAtLeast(1)
+        return buildWeekJson(kb, week, prefs, maxWeek)
     }
 
     /**
@@ -514,7 +393,7 @@ object JwxtApi {
                 }
             }
             if (arr != null) {
-                prefs.edit().putString("week_index_json", raw).apply()
+                prefs.edit().putString("week_index_json", arr.toString()).apply()
                 Log.d(TAG, "weekIndex ${arr.length()} 周")
             }
             arr
@@ -522,6 +401,18 @@ object JwxtApi {
             Log.d(TAG, "weekIndex fail: ${e.message}")
             null
         }
+    }
+
+    /** 周次表 JSON 兼容两种形态：裸数组，或包在 items/data/rows 里。 */
+    private fun indexArray(raw: String?): JSONArray? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            if (raw.trimStart().startsWith("[")) JSONArray(raw)
+            else {
+                val jo = JSONObject(raw)
+                jo.optJSONArray("items") ?: jo.optJSONArray("data") ?: jo.optJSONArray("rows")
+            }
+        } catch (e: Exception) { null }
     }
 
     private fun todayIso(): String {
@@ -533,7 +424,7 @@ object JwxtApi {
     /** 从周次清单找"今天"落在第几周；找不到返回 0。 */
     private fun weekFromIndex(raw: String?): Int {
         if (raw.isNullOrBlank()) return 0
-        val arr = try { JSONArray(raw) } catch (e: Exception) { return 0 }
+        val arr = indexArray(raw) ?: return 0
         val today = todayIso()
         for (i in 0 until arr.length()) {
             val it = arr.optJSONObject(i) ?: continue
@@ -572,7 +463,7 @@ object JwxtApi {
         val raw = prefs.getString("week_index_json", null) ?: return emptyMap()
         val out = HashMap<Int, String>()
         try {
-            val arr = JSONArray(raw)
+            val arr = indexArray(raw) ?: return out
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val zs = o.optInt("zs", 0)
@@ -601,7 +492,7 @@ object JwxtApi {
         val current = currentWeekOf(kb.optJSONObject("xsxx") ?: JSONObject(),
             prefs.getString("jwxt_xqm", "1") ?: "1", maxWeek, prefs)
         for (w in 1..maxWeek) {
-            val json = buildWeekJson(kb, w, prefs)
+            val json = buildWeekJson(kb, w, prefs, maxWeek)
             prefs.edit().putString("weekCache_$w", json)
                 .putLong("weekUpdate_$w", System.currentTimeMillis()).apply()
         }
@@ -612,7 +503,8 @@ object JwxtApi {
                 if (w > maxWeek) prefs.edit().remove(k).remove("weekUpdate_$w").apply()
             }
         }
-        prefs.edit().putInt("real_week", current).apply()
+        prefs.edit().putString("semester_sig", sigOf(kb))
+            .putInt("real_week", current).apply()
         return current to maxWeek
     }
 
@@ -630,15 +522,13 @@ object JwxtApi {
             fetchSectionTimes(prefs)
         }
         val kbList = kb.optJSONArray("kbList") ?: JSONArray()
-        val idxArr = try {
-            prefs.getString("week_index_json", null)?.let { JSONArray(it) }
-        } catch (e: Exception) { null }
+        val idxArr = indexArray(prefs.getString("week_index_json", null))
         val maxWeek = maxOf(maxWeekOf(kbList), maxZcOf(idxArr)).coerceAtLeast(1)
         val current = currentWeekOf(kb.optJSONObject("xsxx") ?: JSONObject(),
             prefs.getString("jwxt_xqm", "1") ?: "1", maxWeek, prefs)
         val now = System.currentTimeMillis()
         for (w in 1..maxWeek) {
-            prefs.edit().putString("weekCache_$w", buildWeekJson(kb, w, prefs))
+            prefs.edit().putString("weekCache_$w", buildWeekJson(kb, w, prefs, maxWeek))
                 .putLong("weekUpdate_$w", now).apply()
         }
         for (k in prefs.all.keys) {
@@ -647,7 +537,8 @@ object JwxtApi {
                 if (w > maxWeek) prefs.edit().remove(k).remove("weekUpdate_$w").apply()
             }
         }
-        prefs.edit().putInt("real_week", current).apply()
+        prefs.edit().putString("semester_sig", sigOf(kb))
+            .putInt("real_week", current).apply()
         return current to maxWeek
     }
 
@@ -659,24 +550,36 @@ object JwxtApi {
         val raw = prefs.getString("jwxt_semester_json", null) ?: return null
         val kb = try { JSONObject(raw) } catch (e: Exception) { return null }
         val kbList = kb.optJSONArray("kbList") ?: return null
-        val maxWeek = maxWeekOf(kbList).coerceAtLeast(1)
+        // 总周数取"课表最大周次"与"学校周次表最大周次"的较大值（学校口径 20 周）
+        val maxWeek = maxOf(maxWeekOf(kbList),
+            maxZcOf(indexArray(prefs.getString("week_index_json", null)))).coerceAtLeast(1)
         val current = currentWeekOf(kb.optJSONObject("xsxx") ?: JSONObject(),
             prefs.getString("jwxt_xqm", "1") ?: "1", maxWeek, prefs)
-        for (w in 1..maxWeek) {
-            prefs.edit().putString("weekCache_$w", buildWeekJson(kb, w, prefs)).apply()
+        // 学期数据没变且缓存齐全时不重建，避免每次回前台都重写 20 周 JSON
+        val sig = sigOf(kb)
+        val cacheOk = prefs.getString("weekCache_1", null) != null &&
+                prefs.getString("weekCache_$maxWeek", null) != null
+        if (sig != (prefs.getString("semester_sig", "") ?: "") || !cacheOk) {
+            for (w in 1..maxWeek) {
+                prefs.edit().putString("weekCache_$w", buildWeekJson(kb, w, prefs, maxWeek))
+                    .putLong("weekUpdate_$w", System.currentTimeMillis()).apply()
+            }
         }
-        prefs.edit().putInt("real_week", current).apply()
+        prefs.edit().putString("semester_sig", sigOf(kb))
+            .putInt("real_week", current).apply()
         return current to maxWeek
     }
 
     // ---------- 转换 ----------
 
-    private fun buildWeekJson(kb: JSONObject, week: Int, prefs: SharedPreferences): String {
+    /** 整学期 JSON 的轻量指纹：内容没变就不用重建每周缓存。 */
+    private fun sigOf(kb: JSONObject): String = kb.toString().hashCode().toString()
+
+    private fun buildWeekJson(kb: JSONObject, week: Int, prefs: SharedPreferences, maxWeek: Int): String {
         val kbList = kb.optJSONArray("kbList") ?: JSONArray()
         val xsxx = kb.optJSONObject("xsxx") ?: JSONObject()
         val xnm = prefs.getString("jwxt_xnm", "") ?: ""
         val xqm = prefs.getString("jwxt_xqm", "") ?: ""
-        val maxWeek = maxWeekOf(kbList).coerceAtLeast(1)
         val current = currentWeekOf(xsxx, xqm, maxWeek, prefs)
 
         var maxSection = 0
@@ -872,7 +775,7 @@ object JwxtApi {
                 else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            Log.d(TAG, "POST ${url.substringAfter("/jwglxt")} -> $code redirect=${conn.getHeaderField("Location")} cookies=${cookieNames()}")
+            Log.d(TAG, "POST ${url.substringAfter("/jwglxt")} -> $code redirect=${conn.getHeaderField("Location")}")
             if (code >= 400) throw IOException("HTTP $code")
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally { conn.disconnect() }

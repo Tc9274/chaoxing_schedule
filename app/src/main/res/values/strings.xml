@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">课表</string>
     <string name="schedule_widget_desc">显示当天课程，可刷新</string>
+    <string name="widget_title">课表</string>
+    <string name="widget_refresh">刷新</string>
+    <string name="widget_prev">‹</string>
+    <string name="widget_next">›</string>
 </resources>

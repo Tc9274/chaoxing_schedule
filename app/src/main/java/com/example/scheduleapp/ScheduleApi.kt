@@ -3,8 +3,6 @@ package com.example.scheduleapp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** 一节课 */
 data class Lesson(
@@ -34,48 +32,16 @@ data class ScheduleData(
     val lessons: List<Lesson>
 )
 
+/** 课程唯一标识（星期|开始节次|课名），主界面/小组件/重叠判定共用。 */
+fun lessonKeyOf(l: Lesson): String = "${l.dayOfWeek}|${l.beginSection}|${l.course}"
+
 /**
- * 抓取超星课表并解析。
- * 与电脑端 fetch_schedule.py 同源：调用超星 getOtherLessons 接口（无需登录）。
+ * 课表 JSON 解析：把本地缓存的"整学期/单周"JSON 转成 [ScheduleData]。
+ * 数据来自正方教务接口（JwxtApi），字段结构与旧超星版保持同构。
  */
 object ScheduleApi {
 
-    private const val API_BASE = "https://kb.chaoxing.com/curriculum/getOtherLessons"
-    const val DEFAULT_UUID = ""
-
-    /** 从链接或裸字符串中提取 curriculumUuid；提取不到返回 null。 */
-    fun extractUuid(urlOrUuid: String): String? {
-        val m = Regex("curriculumUuid=([0-9a-fA-F\\-]{8,})").find(urlOrUuid)
-        if (m != null) return m.groupValues[1]
-        val t = urlOrUuid.trim()
-        return if (Regex("[0-9a-fA-F\\-]{8,}").matches(t)) t else null
-    }
-
     private val WEEKDAYS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-    private val UA = ("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120 Mobile Safari/537.36")
-
-    /** 调用接口，返回原始 JSON 字符串。week 不为空时请求指定周的课表。失败抛 IOException。 */
-    fun fetchRaw(uuid: String, week: Int? = null): String {
-        val url = URL("$API_BASE?curriculumUuid=$uuid&curTime=${System.currentTimeMillis()}" +
-                if (week != null) "&week=$week" else "")
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 20000
-            conn.readTimeout = 20000
-            conn.setRequestProperty("User-Agent", UA)
-            conn.setRequestProperty("Referer",
-                "https://kb.chaoxing.com/res/pc/curriculum/schedule.html?curriculumUuid=$uuid")
-            conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01")
-            val code = conn.responseCode
-            if (code != 200) throw IOException("HTTP $code")
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     /** 把接口返回的 JSON 解析为 ScheduleData。 */
     fun parse(raw: String): ScheduleData {
         val root = JSONObject(raw)

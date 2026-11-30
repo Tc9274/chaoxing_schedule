@@ -18,18 +18,18 @@ class DailyRefreshReceiver : BroadcastReceiver() {
         Thread {
             try {
                 val prefs = context.getSharedPreferences("schedule", Context.MODE_PRIVATE)
-                var ok = 0; var fail = 0
+                var ok = 0
                 // 登录教务系统一次，拉整学期并生成全部周的缓存
                 try {
-                    val (_, maxW) = JwxtApi.refreshAll(prefs)
-                    ok = maxW
+                    JwxtApi.refreshAll(prefs)
+                    ok = 1
                 } catch (e: Exception) {
-                    fail = 1
+                    ok = 0
                 }
+                val now = System.currentTimeMillis()
                 prefs.edit()
-                    .putLong("last_daily_run", System.currentTimeMillis())
                     .putInt("last_daily_ok", ok)
-                    .putInt("last_daily_fail", fail)
+                    .putLong(if (ok == 1) "last_daily_run" else "last_daily_fail_time", now)
                     .apply()
             } finally {
                 pendingResult.finish()

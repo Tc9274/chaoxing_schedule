@@ -143,6 +143,7 @@ class SettingsActivity : Activity() {
                 Thread {
                     try {
                         JwxtApi.refreshAll(prefs)
+                        prefs.edit().putLong("refresh_epoch", System.currentTimeMillis()).apply()
                         runOnUiThread {
                             Toast.makeText(this@SettingsActivity, "登录成功，已获取课表", Toast.LENGTH_SHORT).show()
                             ScheduleWidgetProvider.updateAll(this@SettingsActivity)
@@ -272,7 +273,7 @@ class SettingsActivity : Activity() {
             text = { n -> if (n == 0) "自动适配" else "${n} dp（超高需上下滚动）" },
             save = { n -> prefs.edit().putFloat("cell_h",
                 if (n == 0) 0f else dp(n).toFloat()).apply(); refreshPreview() },
-            defaultVal = 48))
+            defaultVal = 0))
 
         root.addView(sliderRow("time_w", "节次宽度", 40..120,
             initValue = prefs.getFloat("time_w", dp(50).toFloat()) / density,
@@ -356,7 +357,7 @@ class SettingsActivity : Activity() {
                     .putFloat("font_loc", dp(10).toFloat())
                     .putFloat("font_header", dp(11).toFloat())
                     .putFloat("header_h", dp(39).toFloat())
-                    .putFloat("cell_h", dp(48).toFloat())
+                    .putFloat("cell_h", 0f)
                     .putFloat("time_w", dp(50).toFloat())
                     .putFloat("name_y", 0.27f)
                     .putFloat("loc_y", 0.60f)
@@ -398,6 +399,7 @@ class SettingsActivity : Activity() {
                 Thread {
                     try {
                         val (cur, maxW) = JwxtApi.refreshAll(prefs)
+                        prefs.edit().putLong("refresh_epoch", System.currentTimeMillis()).apply()
                         pb.post {
                             pb.text = "更新完成：第 ${cur} 周 / 共 ${maxW} 周"
                             ScheduleWidgetProvider.updateAll(this@SettingsActivity)
@@ -452,7 +454,7 @@ class SettingsActivity : Activity() {
             val h0 = cur.substringBefore(':').toIntOrNull() ?: 0
             val m0 = cur.substringAfter(':').toIntOrNull() ?: 0
             android.app.TimePickerDialog(this@SettingsActivity, { _, h, m ->
-                val t = String.format("%02d:%02d", h, m)
+                val t = String.format(java.util.Locale.ROOT, "%02d:%02d", h, m)
                 prefs.edit().putString("daily_refresh_time", t).apply()
                 timeText.text = "每天自动刷新时间：$t"
                 DailyRefreshReceiver.scheduleDaily(this@SettingsActivity)
@@ -545,6 +547,10 @@ class SettingsActivity : Activity() {
     }
 
     private fun openExactAlarmSetting() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            Toast.makeText(this, "当前系统无需单独授权精确闹钟", Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                 Uri.parse("package:$packageName")))
@@ -553,16 +559,16 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** 上次自动刷新状态的显示文案。 */
+    /** 上次自动刷新状态的显示文案（成功/失败分开记时间，不按"周数"统计）。 */
     private fun lastDailyText(): String {
-        val run = prefs.getLong("last_daily_run", 0L)
+        val ok = prefs.getInt("last_daily_ok", 1)
+        val run = prefs.getLong(
+            if (ok == 1) "last_daily_run" else "last_daily_fail_time", 0L)
         if (run <= 0) return "尚未自动刷新过"
-        val ok = prefs.getInt("last_daily_ok", 0)
-        val fail = prefs.getInt("last_daily_fail", 0)
         val c = java.util.Calendar.getInstance().apply { timeInMillis = run }
-        val hm = String.format("%02d:%02d",
+        val hm = String.format(java.util.Locale.ROOT, "%02d:%02d",
             c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
-        return "上次自动刷新：$hm · 成功 $ok 周 · 失败 $fail 周"
+        return if (ok == 1) "上次自动刷新成功：$hm" else "上次自动刷新失败：$hm"
     }
 
     /** 滑块变化后刷新预览显示。 */
@@ -579,7 +585,7 @@ class SettingsActivity : Activity() {
         preview.setShowDays(
             prefs.getBoolean("show_sat", true),
             prefs.getBoolean("show_sun", true))
-        preview.setTimeWidth(prefs.getFloat("time_w", dp(58).toFloat()))
+        preview.setTimeWidth(prefs.getFloat("time_w", dp(50).toFloat()))
         preview.setTimeTwoLine(prefs.getBoolean("time_two_line", true))
         preview.setShowHeaderDate(prefs.getBoolean("show_header_date", true))
         preview.setTextColor(when (prefs.getInt("text_color", 1)) {
@@ -596,7 +602,7 @@ class SettingsActivity : Activity() {
         val pd = previewData ?: return
         val sections = pd.sectionTimes.size.coerceAtLeast(1)
         val cellH = prefs.getFloat("cell_h", 0f)
-        val header = prefs.getFloat("header_h", dp(48).toFloat())
+        val header = prefs.getFloat("header_h", dp(39).toFloat())
         val cardH = resources.displayMetrics.heightPixels * 2 / 5
         val contentH = if (cellH > 0f) {
             (header + sections * cellH).toInt()
@@ -762,7 +768,7 @@ class SettingsActivity : Activity() {
         if (!prefs.contains("font_loc")) e.putFloat("font_loc", dp(10).toFloat())
         if (!prefs.contains("font_header")) e.putFloat("font_header", dp(11).toFloat())
         if (!prefs.contains("header_h")) e.putFloat("header_h", dp(39).toFloat())
-        if (!prefs.contains("cell_h")) e.putFloat("cell_h", dp(48).toFloat())
+        if (!prefs.contains("cell_h")) e.putFloat("cell_h", 0f)
         if (!prefs.contains("time_w")) e.putFloat("time_w", dp(50).toFloat())
         if (!prefs.contains("name_y")) e.putFloat("name_y", 0.27f)
         if (!prefs.contains("loc_y")) e.putFloat("loc_y", 0.60f)
@@ -823,6 +829,7 @@ class SettingsActivity : Activity() {
                 android.view.MotionEvent.ACTION_CANCEL ->
                     parent?.requestDisallowInterceptTouchEvent(false)
             }
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) performClick()
             return super.onTouchEvent(ev)
         }
     }
@@ -856,6 +863,8 @@ class SettingsActivity : Activity() {
         init { setBackgroundColor(android.graphics.Color.parseColor("#EEF0F2")) }
 
         /** 与主课表一致的滑动手感：快速甩动（速度判定）或拖过半（位移判定）即切周。 */
+        override fun performClick(): Boolean = super.performClick()
+
         override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {

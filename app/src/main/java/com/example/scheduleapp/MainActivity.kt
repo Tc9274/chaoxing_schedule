@@ -1,4 +1,5 @@
 package com.example.scheduleapp
+import android.annotation.SuppressLint
 
 import android.app.Activity
 import android.app.Dialog
@@ -13,7 +14,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private var pendingReturnWeek = 0   // 点击周数回本周时的目标周（>0 表示正在滑动中）
     private var currentData: ScheduleData? = null
     private var lastSeenDailyRun = 0L   // 主界面最后一次识别到的后台自动刷新
+    private var lastSeenRefreshEpoch = 0L   // 设置页"完全更新/保存并登录"完成后的刷新信号
 
     // 定时刷新完成后，若 App 在前台，立即重读当前周显示（不必等滑动/回前台）
     private val dailyDoneReceiver = object : BroadcastReceiver() {
@@ -58,6 +59,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")   // API<33 只能走无 flag 的旧重载
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -120,6 +122,8 @@ class MainActivity : Activity() {
         // 点空白格：添加自定义课程
         scheduleView.onEmptyClick = { day, sec -> showAddLessonDialog(day, sec, null) }
         scheduleView.customColor = { name -> prefs.getInt("courseColor_$name", 0) }
+        // 默认可课色统一由 CourseColors 持久化分配（小组件同源，颜色不随绘制顺序变化）
+        scheduleView.defaultColorResolver = { name -> CourseColors.assign(prefs, name) }
         scheduleView.oneColor = { key -> prefs.getInt("oneColor_$key", 0) }
         scheduleView.onWeekChanged = { week ->
             if (week != viewWeek) {
@@ -156,15 +160,22 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("daily_time_migrated_zero", true).apply()
         }
         DailyRefreshReceiver.scheduleDaily(this)
-        ensureExactAlarmPermission()
         lastSeenDailyRun = prefs.getLong("last_daily_run", 0L)
+        lastSeenRefreshEpoch = prefs.getLong("refresh_epoch", 0L)
+        cleanupBadCustomLessons()
 
         // 无账号且无登录态时弹窗，登录后加载数据
         if (!JwxtApi.hasAccount(prefs) && !JwxtApi.hasLogin(prefs)) showLoginDialog() else initData()
 
         // 监听"定时刷新完成"，前台时立即重读当前周显示
-        registerReceiver(dailyDoneReceiver,
-            IntentFilter(DailyRefreshReceiver.ACTION_DAILY_DONE))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(dailyDoneReceiver,
+                IntentFilter(DailyRefreshReceiver.ACTION_DAILY_DONE),
+                Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(dailyDoneReceiver,
+                IntentFilter(DailyRefreshReceiver.ACTION_DAILY_DONE))
+        }
     }
 
     override fun onDestroy() {
@@ -544,20 +555,17 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 申请精确闹钟权限（Android 12+，用于每天 8:00 准点刷新）。 */
-    private fun ensureExactAlarmPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val am = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
-        if (am.canScheduleExactAlarms()) return
-        try {
-            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-        } catch (e: Exception) {
-            // 用户可能已拒绝或系统不支持，忽略
-        }
+    /** v3.14 一次性清理：删掉早期测试残留的自定义课程（课名为空或 "0"）。 */
+    private fun cleanupBadCustomLessons() {
+        if (prefs.getBoolean("cleanup_bad_custom_v314", false)) return
+        val list = CustomLessons.load(prefs)
+        val kept = list.filter { it.course.isNotBlank() && it.course != "0" }
+        if (kept.size != list.size) CustomLessons.save(prefs, kept)
+        prefs.edit().putBoolean("cleanup_bad_custom_v314", true).apply()
     }
 
     /** 课程标识：星期|开始节次|课名。 */
-    private fun keyOf(lesson: Lesson): String = "${lesson.dayOfWeek}|${lesson.beginSection}|${lesson.course}"
+    private fun keyOf(lesson: Lesson): String = lessonKeyOf(lesson)
 
     /** 从设置读取显示参数并应用到课表。字号/表头高为 0 时用默认；格子高 0=自动填满视口。 */
     private fun applyDisplayStyle() {
@@ -565,13 +573,12 @@ class MainActivity : Activity() {
             val v = prefs.getFloat(k, 0f)
             return if (v > 0) v else fb
         }
-        val fc = dflt("font_course", dp(9).toFloat())
-        val fl = dflt("font_loc", dp(8).toFloat())
+        // 默认值与设置页 ensureDefaults 保持一致（11/10/11/39/50；格子 0=自动填满视口）
+        val fc = dflt("font_course", dp(11).toFloat())
+        val fl = dflt("font_loc", dp(10).toFloat())
         val fh = dflt("font_header", dp(11).toFloat())
-        val hh = dflt("header_h", dp(48).toFloat())
-        // 格子高：0=自动填满视口；未设置时默认 36dp
-        val cell = prefs.getFloat("cell_h", 0f)
-        val cellApply = if (prefs.contains("cell_h")) cell else dp(36).toFloat()
+        val hh = dflt("header_h", dp(39).toFloat())
+        val cellApply = prefs.getFloat("cell_h", 0f)
         scheduleView.setDisplayStyle(
             fc, fl, fh, hh, cellApply,
             prefs.getFloat("name_y", 0.27f),
@@ -586,7 +593,7 @@ class MainActivity : Activity() {
             prefs.getBoolean("show_sat", true),
             prefs.getBoolean("show_sun", true))
         scheduleView.setShowHeaderDate(prefs.getBoolean("show_header_date", true))
-        scheduleView.setTimeWidth(prefs.getFloat("time_w", dp(58).toFloat()))
+        scheduleView.setTimeWidth(prefs.getFloat("time_w", dp(50).toFloat()))
         scheduleView.setTimeTwoLine(prefs.getBoolean("time_two_line", true))
         scheduleView.setTextColor(when (prefs.getInt("text_color", 1)) {
             0 -> 0xFF000000.toInt()   // 黑
@@ -601,6 +608,12 @@ class MainActivity : Activity() {
         val dr = prefs.getLong("last_daily_run", 0L)
         if (dr > 0 && dr != lastSeenDailyRun) {
             lastSeenDailyRun = dr
+            if (viewWeek >= 1 && showCachedWeek(viewWeek)) updateStatus()
+        }
+        // 设置页"完全更新 / 保存并登录"完成后回前台：标记变化就重读当前周
+        val ep = prefs.getLong("refresh_epoch", 0L)
+        if (ep > 0 && ep != lastSeenRefreshEpoch) {
+            lastSeenRefreshEpoch = ep
             if (viewWeek >= 1 && showCachedWeek(viewWeek)) updateStatus()
         }
         // 每次回到前台（含从后台恢复）都"激活一次回本周"，与冷启动行为一致
@@ -1261,7 +1274,6 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    /** 读取用户填写的课表 uuid（未填写返回空串，启动时弹窗提示填写）。 */
 
     /** 小圆角按钮。 */
     private fun pillButton(text: String, onClick: () -> Unit): TextView =

@@ -14,12 +14,6 @@ class ScheduleWidgetService : RemoteViewsService() {
         LessonFactory(applicationContext, intent)
 }
 
-/** 当天课程浅色池（与 ScheduleView 同款）。 */
-private val PALETTE = intArrayOf(
-    0xFFEF9A9A.toInt(), 0xFFFFCC80.toInt(), 0xFFD7CCC8.toInt(), 0xFFA5D6A7.toInt(),
-    0xFF80CBC4.toInt(), 0xFF90CAF9.toInt(), 0xFF9FA8DA.toInt(), 0xFFCE93D8.toInt(),
-    0xFFF48FB1.toInt(), 0xFFBCAAA4.toInt()
-)
 
 private class LessonFactory(
     private val ctx: Context,
@@ -50,10 +44,8 @@ private class LessonFactory(
             targetDay = 1
             targetWeek = realWeek + 1
         }
-        var raw = prefs.getString("weekCache_$targetWeek", null)
-        if (raw == null && targetWeek != realWeek) {
-            raw = prefs.getString("weekCache_$realWeek", null)
-        }
+        // 学期最后一周末，"明天"可能落在假期：直接当没课，不回退本周数据
+        val raw = prefs.getString("weekCache_$targetWeek", null)
         val data = raw?.let { runCatching { ScheduleApi.parse(it) }.getOrNull() }
             ?.let { CustomLessons.merge(it, targetWeek, prefs) }
         lessons = data?.lessons
@@ -76,7 +68,8 @@ private class LessonFactory(
         val openPi = PendingIntentActivity(pos)
         if (lessons.isEmpty()) {
             val empty = RemoteViews(ctx.packageName, R.layout.widget_schedule_item)
-            empty.setTextViewText(R.id.item_course, "今天没课")
+            val emptyText = if (prefs.getInt("widget_view_offset", 0) == 1) "明天没课" else "今天没课"
+            empty.setTextViewText(R.id.item_course, emptyText)
             empty.setTextViewText(R.id.item_info, "")
             empty.setTextViewText(R.id.item_loc, "")
             empty.setInt(R.id.item_root, "setBackgroundColor", 0xFF26282B.toInt())
@@ -114,8 +107,7 @@ private class LessonFactory(
     private fun lessonColor(l: Lesson, prefs: SharedPreferences): Int {
         val key = "${l.dayOfWeek}|${l.beginSection}|${l.course}"
         prefs.getInt("oneColor_$key", 0).takeIf { it != 0 }?.let { return it }
-        prefs.getInt("courseColor_${l.course}", 0).takeIf { it != 0 }?.let { return it }
-        return PALETTE[(l.course.hashCode() and 0x7fffffff) % PALETTE.size]
+        return CourseColors.assign(prefs, l.course)
     }
 
     override fun getViewTypeCount(): Int = 2
