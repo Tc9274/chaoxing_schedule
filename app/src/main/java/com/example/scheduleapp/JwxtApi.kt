@@ -750,14 +750,16 @@ object JwxtApi {
         return a to (b - a + 1).coerceAtLeast(1)
     }
 
-    /** "1-16周" / "1-8,10-16周" / "1,3,5周" / "1-16周(单)" → 周次集合。 */
+    /** "1-16周" / "1-8,10-16周" / "1,3,5周" / "1-16周(单)" / "4-6周(双),7-16周" → 周次集合。 */
     private fun parseZcd(zcd: String): Set<Int> {
         val set = mutableSetOf<Int>()
         if (zcd.isBlank()) return set
         val txt = zcd.replace("（", "(").replace("）", ")")
-        val onlyOdd = txt.contains("单")
-        val onlyEven = txt.contains("双")
+        // 单/双 标记只作用于它所在的那一段：如 "4-6周(双),7-16周"，
+        // 前半段只在双周上课，后半段每周都上，不能拿整串的"双"去过滤后半段。
         for (p in txt.split(",", "，")) {
+            val onlyOdd = p.contains("单")
+            val onlyEven = p.contains("双")
             val m = Regex("(\\d+)(?:-(\\d+))?").find(p) ?: continue
             val a = m.groupValues[1].toIntOrNull() ?: continue
             val b = m.groupValues[2].toIntOrNull() ?: a
